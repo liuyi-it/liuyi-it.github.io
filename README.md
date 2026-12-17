@@ -1,37 +1,70 @@
-## Welcome to GitHub Pages
+# 片屿
 
-You can use the [editor on GitHub](https://github.com/liuyi-it/liuyi-it.github.io/edit/main/README.md) to maintain and preview the content for your website in Markdown files.
+[打开片屿](https://liuyi-it.github.io/) · Vue 3、TypeScript、Vite、HLS.js 和 IndexedDB 构建的私人媒体播放器。
 
-Whenever you commit to this repository, GitHub Pages will run [Jekyll](https://jekyllrb.com/) to rebuild the pages in your site, from the content in your Markdown files.
+首次打开为空媒体库。本站不提供片单、订阅、解析服务或视频代理。请仅导入可信且有权访问的资源。
 
-### Markdown
+## 开始使用
 
-Markdown is a lightweight and easy-to-use syntax for styling your writing. It includes conventions for
+1. 选择「导入 JSON 文件」或「添加订阅地址」，检查预览中的接口域名，勾选后确认导入。
+2. 在首页选择分类或进入搜索。搜索默认使用当前媒体源，勾选多源选项后会把关键词发送给所有可搜索的源。
+3. 进入详情页，使用视频原生控件播放、拖动进度和全屏。在视频上横滑可快进或后退。视频下方可选倍速、加载本地 WebVTT 字幕，在支持的浏览器中可开启画中画。直连视频可使用浏览器提供的投屏选择器，是否能投屏由设备和媒体格式决定。方向键可在链接和按钮之间移动焦点，输入框、下拉框及播放器使用原生按键。
+4. 在「我的」设置连播、出错换线、默认倍速和片头片尾秒数。退出后从首页「继续观看」或观看历史恢复。播放进度每隔约 5 秒及暂停、页面隐藏时保存，保留最近 200 部影片。
+5. 支持安装的网站浏览器可通过菜单添加到桌面。首次完整加载后可离线打开应用、查看收藏和历史。获取详情和播放需要网络。新版本准备好后，关闭全部本站窗口再打开即可切换。
 
-```markdown
-Syntax highlighted code block
+## 兼容格式
 
-# Header 1
-## Header 2
-### Header 3
+导入 UTF-8 严格 JSON。下方仅说明字段，示例使用保留的无效域名。
 
-- Bulleted
-- List
-
-1. Numbered
-2. List
-
-**Bold** and _Italic_ and `Code` text
-
-[Link](url) and ![Image](src)
+```json
+{
+  "sites": [
+    {
+      "name": "我的媒体库",
+      "type": 1,
+      "api": "https://example.invalid/api",
+      "searchable": 1
+    }
+  ]
+}
 ```
 
-For more details see [Basic writing and formatting syntax](https://docs.github.com/en/github/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax).
+- 仅支持 HTTPS 的 type 1 JSON 接口。按接口 URL 去重。重导文件或在「管理媒体源」中手动更新订阅，会合并选中的接口，保留已有记录和未选中的旧接口。删除媒体源会移除对应的历史和收藏。
+- 分类使用 `ac=list` 的 `class`，列表、分类、搜索和详情使用 `ac=detail`，分别传入 `pg`、`t`、`wd`、`ids`。需要返回标准的 `list` 和 `vod_*` 字段。线路、剧集和名称分别使用 `$$$`、`#`、`$` 分隔。
+- 优先直连 MP4、M3U8 等可识别扩展名的地址。自动回退只尝试其他线路的同名剧集。网页及未知地址需要主动在新窗口打开。不会执行远程代码、JAR、爬虫或解析脚本。
+- 订阅、接口、HLS 清单和分片等需要满足浏览器的跨域与访问限制。依赖特定 Cookie、请求头、DRM、专用解码器的内容可能无法播放。原生 HLS、自动播放、全屏、画中画和安装行为取决于设备及浏览器。
 
-### Jekyll Themes
+## 数据边界
 
-Your Pages site will use the layout and styles from the Jekyll theme you have selected in your [repository settings](https://github.com/liuyi-it/liuyi-it.github.io/settings/pages). The name of this theme is saved in the Jekyll `_config.yml` configuration file.
+配置、收藏、观看记录和最近 15 次搜索保存在当前浏览器的 IndexedDB。清除网站数据、结束隐私浏览或更换浏览器都可能使数据不可用。可在「我的」中导出或恢复备份。备份为明文，可能包含私有接口地址和订阅参数，切勿公开分享或提交到仓库。
 
-### Support or Contact
+网站静态资源由 GitHub Pages 提供。应用不含账号服务、统计 SDK 或广告。访问订阅、接口、图片和视频时浏览器会直接连接对应服务，对方可能记录 IP 和请求内容。Service Worker 仅缓存片屿应用文件，不预缓存媒体库和视频。
 
-Having trouble with Pages? Check out our [documentation](https://docs.github.com/categories/github-pages-basics/) or [contact support](https://support.github.com/contact) and we’ll help you sort it out.
+## 本地开发与验证
+
+使用 Node.js 24 和 npm。在仓库根目录运行以下命令。
+
+```sh
+npm ci
+npm run dev
+```
+
+```sh
+npm run format:check
+npm test
+npm run build
+npm run preview
+```
+
+浏览器测试需安装 Google Chrome、支持 libx264 和 AAC 的 FFmpeg，并安装 Playwright WebKit。先构建再运行以下命令。
+
+```sh
+npx playwright install webkit
+npm run test:e2e
+```
+
+测试通过保留域名拦截构造接口，临时生成 MP4 和 HLS 测试视频，无需真实媒体源。移动端浏览器模拟不能替代鸿蒙真机验收。
+
+## 发布
+
+仓库以域名根目录为部署路径，Pages 发布源选择 GitHub Actions。推送到 main 后，工作流执行格式、单元测试、类型检查和生产构建，只上传 dist。不要在源码、public、工作流或构建参数中添加私人配置。
