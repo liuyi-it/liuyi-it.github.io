@@ -28,6 +28,8 @@ const cast = ref(false)
 defineExpose({ position: () => player.value?.currentTime })
 const hint = ref('')
 let hls: Hls | undefined
+let nativeHlsPending = false
+let resumePlay = false
 let disposed = false
 let failed = false
 let completed = false
@@ -40,38 +42,64 @@ function fail(reason: string) {
   emit('failed', reason, player.value?.currentTime || props.resume)
 }
 
-async function attach() {
+async function attachHls(video: HTMLVideoElement) {
+  let Hls
+  try {
+    Hls = (await import('hls.js')).default
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    fail('播放器加载失败，请联网刷新后重试')
+    return
+  }
+  if (disposed) return
+  if (!Hls.isSupported()) {
+    fail('此浏览器不支持 HLS 播放')
+    return
+  }
+  // MSE 的 blob 链接不能直接传给远端设备。
+  cast.value = false
+  hls = new Hls({ maxBufferLength: 30 })
+  hls.on(Hls.Events.ERROR, (_, data) => {
+    if (data.fatal) fail('HLS 加载失败，请检查视频格式、网络及分片跨域权限')
+  })
+  hls.loadSource(props.episode.url)
+  hls.attachMedia(video)
+}
+
+function attach() {
   const video = player.value!
   video.defaultPlaybackRate = props.rate
   video.playbackRate = props.rate
   cast.value = typeof video.remote?.prompt === 'function'
   pip.value = !!document.pictureInPictureEnabled && !!video.requestPictureInPicture
-  if (props.episode.kind === 'hls' && !video.canPlayType('application/vnd.apple.mpegurl')) {
-    const { default: Hls } = await import('hls.js')
-    if (disposed) return
-    if (!Hls.isSupported()) {
-      fail('此浏览器不支持 HLS 播放')
-      return
-    }
-    // MSE 的 blob 链接不能直接传给远端设备。
-    cast.value = false
-    hls = new Hls({ maxBufferLength: 30 })
-    hls.on(Hls.Events.ERROR, (_, data) => {
-      if (data.fatal) fail('HLS 加载失败，请检查视频格式、网络及分片跨域权限')
-    })
-    hls.loadSource(props.episode.url)
-    hls.attachMedia(video)
-  } else {
-    video.src = props.episode.url
+  if (props.episode.kind === 'hls') {
+    if (!video.canPlayType('application/vnd.apple.mpegurl')) return attachHls(video)
+    nativeHlsPending = true
   }
+  video.src = props.episode.url
+}
+
+function mediaError() {
+  const video = player.value
+  if (!video || disposed || failed) return
+  // Edge 可能返回 maybe，却在读取首个 TS 分片时拒绝媒体。仅在原生加载阶段换一次解码路径。
+  if (nativeHlsPending && video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
+    nativeHlsPending = false
+    resumePlay = !video.paused
+    video.removeAttribute('src')
+    video.load()
+    return attachHls(video)
+  }
+  fail('无法播放，请检查链接、编码或媒体源访问限制')
 }
 
 function ready() {
+  nativeHlsPending = false
   const video = player.value!
   const start = startPosition(video.duration, props.resume, library.value.preferences.intro)
   if (start > 0) video.currentTime = start
   video.playbackRate = props.rate
-  if (props.autoplay)
+  if (props.autoplay || resumePlay)
     video.play().catch((error: DOMException) => {
       if (error.name === 'NotAllowedError') toast('浏览器限制自动播放，请点击播放')
       else if (error.name !== 'AbortError') fail('浏览器无法播放此视频')
@@ -172,10 +200,7 @@ function touchEnd(apply: boolean) {
 onMounted(() => {
   window.addEventListener('pagehide', save)
   document.addEventListener('visibilitychange', visibility)
-  void attach().catch((error) => {
-    if (error instanceof TypeError) fail('播放器加载失败，请联网刷新后重试')
-    else throw error
-  })
+  return attach()
 })
 onBeforeUnmount(() => {
   disposed = true
@@ -202,7 +227,7 @@ onBeforeUnmount(() => {
       @pause="save"
       @timeupdate="timeUpdate"
       @ended="end"
-      @error="fail('无法播放，请检查链接、编码或媒体源访问限制')"
+      @error="mediaError"
       @touchstart="touchStart"
       @touchmove="touchMove"
       @touchend="touchEnd(true)"

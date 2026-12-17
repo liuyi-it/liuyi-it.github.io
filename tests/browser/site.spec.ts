@@ -364,3 +364,39 @@ test('分片横向滑动定位、刷新恢复进度与线路', async ({ page }) 
     .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
     .toBeGreaterThanOrEqual(10)
 })
+
+test('原生 HLS 宣称支持却拒绝媒体时，在原线路使用 HLS.js 解码', async ({ page }) => {
+  await load(page)
+  await page.getByText('海边的风').click()
+  await page.evaluate(() => {
+    const canPlay = HTMLMediaElement.prototype.canPlayType
+    HTMLMediaElement.prototype.canPlayType = function (type) {
+      return type === 'application/vnd.apple.mpegurl' ? 'maybe' : canPlay.call(this, type)
+    }
+  })
+  // 让原生请求触发真实的 MEDIA_ERR_SRC_NOT_SUPPORTED，JS 读取相同 URL 时提供正常分片。
+  let nativeRequests = 0
+  let jsRequests = 0
+  await page.route(videoHost + 'test.m3u8', (route) => {
+    if (!['xhr', 'fetch'].includes(route.request().resourceType())) {
+      nativeRequests++
+      return route.fulfill({
+        headers,
+        status: 404,
+        contentType: 'text/plain',
+        body: 'Not Found',
+      })
+    }
+    jsRequests++
+    return route.fallback()
+  })
+  await button(page, '分片').click()
+  const video = page.locator('video')
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeGreaterThan(0.1)
+  await expect(button(page, '分片')).toHaveAttribute('aria-pressed', 'true')
+  expect(nativeRequests).toBe(1)
+  expect(jsRequests).toBe(1)
+  expect(await video.evaluate((v: HTMLVideoElement) => v.currentSrc.startsWith('blob:'))).toBe(true)
+})
