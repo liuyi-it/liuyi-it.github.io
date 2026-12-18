@@ -7,11 +7,19 @@ import {
   change,
   removeSite,
   addSites,
+  rankSites,
   restore,
   type Library,
   persistenceError,
 } from '../storage/library'
-import { type Candidate, readConfig, fetchJson, parseJson, secureUrl } from '../api/media'
+import {
+  type Candidate,
+  measureSites,
+  readConfig,
+  fetchJson,
+  parseJson,
+  secureUrl,
+} from '../api/media'
 import { panel, toast, explain } from '../ui'
 
 const router = useRouter()
@@ -20,6 +28,7 @@ const input = ref<HTMLInputElement>()
 const address = ref('')
 const error = ref('')
 const busy = ref(false)
+const measuring = ref(false)
 const showAddress = ref(panel.value === 'subscription')
 const preview = ref<Candidate[]>([])
 const checked = ref<string[]>([])
@@ -101,13 +110,43 @@ function reset() {
   error.value = ''
 }
 
-async function importSelected() {
-  const list = preview.value.filter((item) => checked.value.includes(item.api))
-  if (!list.length) return
-  if (await change((data) => addSites(data, list))) {
-    panel.value = ''
-    toast('已保存 ' + list.length + ' 个媒体源')
-    await router.push('/')
+async function saveAndRank(retest = false) {
+  const list = retest
+    ? library.value.sites
+    : preview.value.filter((item) => checked.value.includes(item.api))
+  if (!list.length || busy.value) return
+  busy.value = true
+  measuring.value = true
+  try {
+    const signal = subscriptionAbort.signal
+    const targets = [
+      ...list,
+      ...library.value.sites.filter(
+        (site) => !retest && !preview.value.some((row) => row.api === site.api),
+      ),
+    ]
+    const times =
+      targets.length > 1 ? await measureSites(targets, signal) : new Map<string, number | null>()
+    if (signal.aborted) return
+    const saved = await change((data) => {
+      if (!retest) addSites(data, list)
+      if (times.size) rankSites(data, times)
+    })
+    if (!saved) return
+    if (!retest) {
+      panel.value = ''
+      await router.push('/')
+    }
+    toast(
+      times.size && [...times.values()].every((t) => t === null)
+        ? '测速未成功，已保留原顺序'
+        : retest
+          ? '已按响应时间排序'
+          : '已保存 ' + list.length + ' 个媒体源',
+    )
+  } finally {
+    busy.value = false
+    measuring.value = false
   }
 }
 
@@ -200,10 +239,13 @@ async function remove(id: string) {
             条观看历史。恢复将替换本地数据。
           </p>
           <template v-else>
-            <p>选择要保存的媒体源。相同接口将更新名称及配置，其余已存接口保留。</p>
+            <p>
+              确认导入后将请求勾选源及其他已保存源的首页，默认选择响应最快的源。相同接口将更新名称及配置，其余已存接口保留。
+            </p>
             <p v-if="skipped">已跳过 {{ skipped }} 个重复或不兼容的接口。</p>
             <button
               class="text"
+              :disabled="busy"
               @click="checked = checked.length === preview.length ? [] : preview.map((s) => s.api)"
             >
               {{ checked.length === preview.length ? '取消全选' : '全选' }}
@@ -211,16 +253,27 @@ async function remove(id: string) {
           </template>
           <div class="checks">
             <label class="item" v-for="site in backup?.sites || preview" :key="site.api">
-              <input v-if="!backup" type="checkbox" v-model="checked" :value="site.api" />
+              <input
+                v-if="!backup"
+                type="checkbox"
+                :disabled="busy"
+                v-model="checked"
+                :value="site.api"
+              />
               <span
                 >{{ site.name }}<small>{{ host(site.api) }}</small></span
               >
             </label>
           </div>
           <div class="row wrap">
-            <button @click="reset">返回</button>
+            <button :disabled="busy" @click="reset">返回</button>
             <button v-if="backup" class="accent" @click="applyBackup">恢复备份</button>
-            <button v-else class="accent" :disabled="!checked.length" @click="importSelected">
+            <button
+              v-else
+              class="accent"
+              :disabled="busy || !checked.length"
+              @click="saveAndRank()"
+            >
               确认导入 ({{ checked.length }})
             </button>
           </div>
@@ -230,13 +283,32 @@ async function remove(id: string) {
           <button @click="input?.click()" :disabled="busy">选择备份文件</button>
         </template>
         <template v-else>
+          <button
+            v-if="library.sites.length > 1"
+            class="text"
+            :disabled="busy"
+            @click="saveAndRank(true)"
+          >
+            <RefreshCw />重新测速并选最快源
+          </button>
           <div v-for="site in library.sites" :key="site.id" class="item">
-            <button class="site-name" @click="choose(site.id)">
+            <button class="site-name" :disabled="busy" @click="choose(site.id)">
               <Check v-if="library.selected === site.id" /><span
-                >{{ site.name }}<small>{{ host(site.api) }}</small></span
+                >{{ site.name
+                }}<small
+                  >{{ host(site.api)
+                  }}<template v-if="site.latency !== undefined">
+                    · {{ site.latency === null ? '测速失败' : site.latency + ' ms' }}</template
+                  ></small
+                ></span
               >
             </button>
-            <button class="icon" :aria-label="'删除 ' + site.name" @click="remove(site.id)">
+            <button
+              class="icon"
+              :aria-label="'删除 ' + site.name"
+              :disabled="busy"
+              @click="remove(site.id)"
+            >
               <Trash2 />
             </button>
           </div>
@@ -264,7 +336,7 @@ async function remove(id: string) {
             <button class="accent" :disabled="busy">读取</button>
           </form>
         </template>
-        <p v-if="busy" role="status">正在读取配置…</p>
+        <p v-if="busy" role="status">{{ measuring ? '正在测试首页响应时间…' : '正在读取配置…' }}</p>
         <p v-if="error || persistenceError" class="error" role="alert">
           {{ error || persistenceError }}
         </p>

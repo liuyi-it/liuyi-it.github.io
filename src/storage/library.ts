@@ -82,6 +82,16 @@ export function addSites(data: Library, sites: Candidate[]) {
   data.selected = data.sites.find((item) => item.api === sites[0]?.api)?.id ?? data.selected
 }
 
+export function rankSites(data: Library, times: Map<string, number | null>) {
+  for (const site of data.sites) {
+    site.latency = times.get(site.api)
+  }
+  const score = (site: Site) => site.latency ?? Number.MAX_SAFE_INTEGER
+  data.sites.sort((a, b) => score(a) - score(b))
+  const fastest = data.sites.find((site) => site.latency != null)
+  if (fastest) data.selected = fastest.id
+}
+
 export function removeSite(data: Library, id: string) {
   data.sites = data.sites.filter((site) => site.id !== id)
   data.history = data.history.filter((item) => item.site !== id)

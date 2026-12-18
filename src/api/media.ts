@@ -3,6 +3,7 @@ export interface Site {
   name: string
   api: string
   searchable: boolean
+  latency?: number | null
   subscription?: string
 }
 export type Candidate = Omit<Site, 'id'>
@@ -61,11 +62,13 @@ export function readConfig(data: unknown, subscription?: string) {
   return { sites: [...unique.values()], skipped: data.sites.length - unique.size }
 }
 
+class SourceError extends Error {}
+
 export function parseJson(raw: string): unknown {
   try {
     return JSON.parse(raw.replace(/^\uFEFF/, ''))
   } catch {
-    throw new Error('内容不是有效的 JSON，请检查文件或地址')
+    throw new SourceError('内容不是有效的 JSON，请检查文件或地址')
   }
 }
 
@@ -83,13 +86,13 @@ export async function fetchJson(url: string, signal?: AbortSignal): Promise<unkn
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
     })
-    if (!response.ok) throw new Error('请求失败（HTTP ' + response.status + '）')
+    if (!response.ok) throw new SourceError('请求失败（HTTP ' + response.status + '）')
     return parseJson(await response.text())
   } catch (error) {
     if (signal?.aborted) throw error
-    if (request.signal.aborted) throw new Error('连接超时，请检查网络或更换媒体源')
+    if (request.signal.aborted) throw new SourceError('连接超时，请检查网络或更换媒体源')
     if (error instanceof TypeError)
-      throw new Error('连接失败，请检查网络、HTTPS 和接口跨域授权（CORS）')
+      throw new SourceError('连接失败，请检查网络、HTTPS 和接口跨域授权（CORS）')
     throw error
   } finally {
     clearTimeout(timer)
@@ -147,12 +150,12 @@ function card(site: Site, row: Record<string, unknown>): Card {
   }
 }
 
-async function query(site: Site, params: Record<string, string>, signal: AbortSignal) {
+async function query(site: Candidate, params: Record<string, string>, signal: AbortSignal) {
   const url = new URL(site.api)
   for (const key of ['ac', 'pg', 'wd', 't', 'ids']) url.searchParams.delete(key)
   for (const [key, value] of Object.entries(params)) if (value) url.searchParams.set(key, value)
   const data = await fetchJson(url.href, signal)
-  if (!record(data)) throw new Error('媒体源返回格式不兼容')
+  if (!record(data)) throw new SourceError('媒体源返回格式不兼容')
   return data
 }
 
@@ -177,7 +180,7 @@ export async function browse(
     { ac: 'detail', pg: String(page), t: category, wd: keyword },
     signal,
   )
-  if (!Array.isArray(data.list)) throw new Error('媒体源未返回影片列表，请检查接口类型')
+  if (!Array.isArray(data.list)) throw new SourceError('媒体源未返回影片列表，请检查接口类型')
   const cards = data.list
     .filter(record)
     .map((item) => card(site, item))
@@ -188,7 +191,7 @@ export async function browse(
 export async function detail(site: Site, id: string, signal: AbortSignal): Promise<Detail> {
   const data = await query(site, { ac: 'detail', ids: id }, signal)
   const row = Array.isArray(data.list) && data.list.find((r) => record(r) && plain(r.vod_id) === id)
-  if (!record(row)) throw new Error('影片已下架或媒体源未返回详情')
+  if (!record(row)) throw new SourceError('影片已下架或媒体源未返回详情')
   return {
     ...card(site, row),
     actors: plain(row.vod_actor),
@@ -197,4 +200,35 @@ export async function detail(site: Site, id: string, signal: AbortSignal): Promi
     intro: plain(row.vod_content) || plain(row.vod_blurb),
     lines: parseLines(row.vod_play_from, row.vod_play_url, site.api),
   }
+}
+
+// 仅请求首页，不发送搜索词。每个接口从实际发起请求开始计时，不计排队时间。
+export async function measureSites(sites: Candidate[], signal: AbortSignal) {
+  const queue = sites.slice()
+  const times = new Map<string, number | null>()
+  async function worker() {
+    while (!signal.aborted && queue.length) {
+      const site = queue.shift()!
+      const request = new AbortController()
+      const cancel = () => request.abort()
+      signal.addEventListener('abort', cancel, { once: true })
+      const timer = setTimeout(cancel, 3000)
+      const start = performance.now()
+      try {
+        const result = await query(site, { ac: 'detail', pg: '1' }, request.signal)
+        const valid =
+          Array.isArray(result.list) &&
+          result.list.some((row) => record(row) && plain(row.vod_id) && plain(row.vod_name))
+        times.set(site.api, valid ? Math.round(performance.now() - start) : null)
+      } catch (error) {
+        if (!request.signal.aborted && !(error instanceof SourceError)) throw error
+        times.set(site.api, null)
+      } finally {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, sites.length) }, worker))
+  return times
 }

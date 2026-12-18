@@ -69,11 +69,13 @@ test.beforeEach(async ({ page }) => {
   page.on('pageerror', (error) => {
     throw error
   })
-  await page.route('https://library.invalid/**', (route) => {
+  await page.route('https://library.invalid/**', async (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === '/config')
       return route.fulfill({ headers, json: { sites: [...config.sites, second] } })
     const other = url.pathname === '/other'
+    // 固定两个模拟源的快慢关系，让依赖默认选中项的用例不受调度影响。
+    if (other) await new Promise((resolve) => setTimeout(resolve, 100))
     const p = url.searchParams
     const title = other
       ? '第二片库'
@@ -205,7 +207,7 @@ test('订阅预览与更新、多源搜索、导出及恢复备份', async ({ pa
   await button(page, '清空全部本地数据').click()
   await expect(page.getByText('媒体源', { exact: true })).toBeVisible()
   await file(page, '恢复备份', saved)
-  await button(page, '恢复备份').last().click()
+  await page.getByRole('dialog').getByRole('button', { name: '恢复备份', exact: true }).click()
   await expect(page.getByText('海边的风')).toBeVisible()
   await button(page, '管理媒体源').click()
   await page
@@ -399,4 +401,41 @@ test('原生 HLS 宣称支持却拒绝媒体时，在原线路使用 HLS.js 解�
   expect(nativeRequests).toBe(1)
   expect(jsRequests).toBe(1)
   expect(await video.evaluate((v: HTMLVideoElement) => v.currentSrc.startsWith('blob:'))).toBe(true)
+})
+
+test('确认导入后测速，快源优先，失效源保留，未勾选源不连接', async ({ page }) => {
+  const urls: string[] = []
+  page.on('request', (request) => {
+    if (request.url().startsWith('https://library.invalid/')) urls.push(request.url())
+  })
+  await page.route('https://library.invalid/broken**', (route) =>
+    route.fulfill({ status: 503, headers }),
+  )
+  await file(page, '导入 JSON 文件', {
+    sites: [
+      second,
+      { ...second, name: '失败', api: 'https://library.invalid/broken' },
+      ...config.sites,
+      { ...second, name: '跳过', api: 'https://library.invalid/skip' },
+    ],
+  })
+  await page.getByRole('checkbox', { name: /跳过/ }).uncheck()
+  expect(urls).toEqual([])
+  await button(page, '确认导入 (3)').click()
+  await expect(page.getByText('海边的风')).toBeVisible()
+  await page.reload()
+  await button(page, '管理媒体源').click()
+  await expect(page.locator('.site-name')).toHaveText([
+    /测试片库.*ms/,
+    /其他片库.*ms/,
+    /失败.*测速失败/,
+  ])
+  await page.route('https://library.invalid/api**', (route) =>
+    route.fulfill({ headers, json: { list: [] } }),
+  )
+  await button(page, '重新测速并选最快源').click()
+  await expect(page.locator('.site-name').first()).toContainText('其他片库')
+  await button(page, '关闭').click()
+  await expect(page.getByText('第二片库')).toBeVisible()
+  expect(urls.some((url) => url.includes('/skip') || url.includes('wd='))).toBe(false)
 })

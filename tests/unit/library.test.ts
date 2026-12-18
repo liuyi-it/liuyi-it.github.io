@@ -5,6 +5,7 @@ import {
   initLibrary,
   library,
   addSites,
+  rankSites,
   change,
   backup,
   restore,
@@ -75,4 +76,29 @@ it('并发写入在 IndexedDB 中串行合并，重新打开可恢复', async ()
   await initLibrary()
   expect(library.value.sites[0].name).toBe('测试')
   expect(library.value.searches).toEqual(['搜索'])
+})
+
+it('响应时间相同或全部失败时保持顺序，重新排序保留历史关联', () => {
+  const data = fixture()
+  const [a, b] = data.sites
+  rankSites(
+    data,
+    new Map([
+      [a.api, 80],
+      [b.api, 20],
+    ]),
+  )
+  expect(data.selected).toBe(b.id)
+  expect(data.history.map((item) => item.site)).toContain(a.id)
+  for (const time of [30, null]) {
+    rankSites(
+      data,
+      new Map([
+        [a.api, time],
+        [b.api, time],
+      ]),
+    )
+    expect(data.sites.map((site) => site.id)).toEqual([b.id, a.id])
+    expect(data.selected).toBe(b.id)
+  }
 })
